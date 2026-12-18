@@ -7,13 +7,42 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17' }
+      # The repo root carries MusicStream.zip (top-level
+      # musicstream-project/) plus stale source from older
+      # layouts (e.g. app/src/main/java/com/musicstream/ui,
+      # or a deleted test such as AutoPlayPolicyTest.kt that
+      # still sits in the repo's app/src/test tree).
+      # rsync --delete alone did not reliably purge those:
+      # excluded paths are protected from deletion and any
+      # stale file the zip no longer contains can survive.
+      # So: unpack first, verify the unpacked tree exists,
+      # then explicitly delete every source tree the zip
+      # owns before rsync recreates it from the zip. Only
+      # .git, .github and the zips themselves are preserved.
       - name: Unpack project zip and clean stale source
         run: |
           if [ -f MusicStream.zip ]; then
             rm -rf /tmp/sonara-src
             mkdir -p /tmp/sonara-src
             unzip -q -o MusicStream.zip -d /tmp/sonara-src
-            rsync -a --delete --exclude '.git' --exclude '.github' --exclude 'MusicStream.zip' --exclude 'MusicStream-*.zip' /tmp/sonara-src/musicstream-project/ ./
+            test -d /tmp/sonara-src/musicstream-project/app/src
+            # Explicit stale-source clean (recreated by rsync):
+            rm -rf app cipher tools gradle
+            rsync -a --delete \
+              --exclude '.git' \
+              --exclude '.github' \
+              --exclude 'MusicStream.zip' \
+              --exclude 'MusicStream-*.zip' \
+              /tmp/sonara-src/musicstream-project/ ./
+            # Guard: no stale file may survive outside the zip.
+            # Anything in app/src that the zip does not contain
+            # fails the build loudly instead of compiling stale.
+            stale="$(comm -23 \
+              <(cd app/src && find . -type f | sort) \
+              <(cd /tmp/sonara-src/musicstream-project/app/src && find . -type f | sort))"
+            if [ -n "$stale" ]; then
+              echo "Stale files survived clean:"; echo "$stale"; exit 1
+            fi
           fi
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '8.11.1' }
@@ -25,5 +54,12 @@ jobs:
         run: ./gradlew testDebugUnitTest --stacktrace
       - name: Build debug APK
         run: ./gradlew assembleDebug --stacktrace
+      # Register-window guard (VerifyError prevention):
+      # report only for now, never block the APK upload.
+      - name: Dex register check (non-blocking)
+        continue-on-error: true
+        run: >-
+          python3 tools/dex_register_check.py
+          app/build/outputs/apk/debug/app-debug.apk
       - uses: actions/upload-artifact@v4
         with: { name: MusicStream-debug, path: app/build/outputs/apk/debug/app-debug.apk }
