@@ -1,35 +1,29 @@
 name: Build APK
-on:
-  push:
-    branches: [ main ]
-  workflow_dispatch:
+on: [push, workflow_dispatch]
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Unpack project
-        run: |
-          unzip -o MusicStream.zip
-          rsync -a musicstream-project/ ./
       - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
+        with: { distribution: temurin, java-version: '17' }
+      - name: Unpack project zip and clean stale source
+        run: |
+          if [ -f MusicStream.zip ]; then
+            rm -rf /tmp/sonara-src
+            mkdir -p /tmp/sonara-src
+            unzip -q -o MusicStream.zip -d /tmp/sonara-src
+            rsync -a --delete --exclude '.git' --exclude '.github' --exclude 'MusicStream.zip' --exclude 'MusicStream-*.zip' /tmp/sonara-src/musicstream-project/ ./
+          fi
       - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.7' }
       - name: Ensure Gradle wrapper
         run: |
-          if [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
-            gradle wrapper --gradle-version 8.7 || true
-          fi
-        continue-on-error: true
-      - name: Unit tests
-        run: |
+          if [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then gradle wrapper --gradle-version 8.7; fi
           chmod +x gradlew
-          ./gradlew testDebugUnitTest --stacktrace
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest --stacktrace
       - name: Build debug APK
         run: ./gradlew assembleDebug --stacktrace
       - uses: actions/upload-artifact@v4
-        with:
-          name: MusicStream-debug
-          path: app/build/outputs/apk/debug/*.apk
+        with: { name: MusicStream-debug, path: app/build/outputs/apk/debug/app-debug.apk }
