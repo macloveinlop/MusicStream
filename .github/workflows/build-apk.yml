@@ -1,5 +1,10 @@
 name: Build APK
 on: [push, workflow_dispatch]
+env:
+  # Must match versionName inside MusicStream.zip. Bump both
+  # together; the unpack step fails loudly on a mismatch so a
+  # stale zip can never silently build old code.
+  EXPECTED_VERSION: '4.8.104'
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -7,43 +12,53 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17' }
-      # The repo root carries MusicStream.zip (top-level
+      # Repo root carries MusicStream.zip (top-level
       # musicstream-project/) plus stale source from older
-      # layouts (e.g. app/src/main/java/com/musicstream/ui,
-      # or a deleted test such as AutoPlayPolicyTest.kt that
-      # still sits in the repo's app/src/test tree).
-      # rsync --delete alone did not reliably purge those:
-      # excluded paths are protected from deletion and any
-      # stale file the zip no longer contains can survive.
-      # So: unpack first, verify the unpacked tree exists,
-      # then explicitly delete every source tree the zip
-      # owns before rsync recreates it from the zip. Only
-      # .git, .github and the zips themselves are preserved.
+      # layouts (e.g. app/src/test/java/com/sonara/app deleted
+      # tests still in the repo tree). rsync --delete cleans
+      # did not reliably purge those (excluded paths are
+      # protected), and run 158 still compiled stale
+      # com/sonara/app files. So: unpack, verify zip version,
+      # wipe EVERYTHING except .git/.github/MusicStream.zip
+      # (source trees, root settings/build files, stray
+      # top-level entries), copy unpacked tree in fresh, then
+      # whole-tree guard fails if anything is not in the zip.
       - name: Unpack project zip and clean stale source
+        shell: bash
         run: |
-          if [ -f MusicStream.zip ]; then
-            rm -rf /tmp/sonara-src
-            mkdir -p /tmp/sonara-src
-            unzip -q -o MusicStream.zip -d /tmp/sonara-src
-            test -d /tmp/sonara-src/musicstream-project/app/src
-            # Explicit stale-source clean (recreated by rsync):
-            rm -rf app cipher tools gradle
-            rsync -a --delete \
-              --exclude '.git' \
-              --exclude '.github' \
-              --exclude 'MusicStream.zip' \
-              --exclude 'MusicStream-*.zip' \
-              /tmp/sonara-src/musicstream-project/ ./
-            # Guard: no stale file may survive outside the zip.
-            # Anything in app/src that the zip does not contain
-            # fails the build loudly instead of compiling stale.
-            stale="$(comm -23 \
-              <(cd app/src && find . -type f | sort) \
-              <(cd /tmp/sonara-src/musicstream-project/app/src && find . -type f | sort))"
-            if [ -n "$stale" ]; then
-              echo "Stale files survived clean:"; echo "$stale"; exit 1
-            fi
+          set -euo pipefail
+          test -f MusicStream.zip
+          rm -rf /tmp/sonara-src
+          mkdir -p /tmp/sonara-src
+          unzip -q -o MusicStream.zip -d /tmp/sonara-src
+          SRC=/tmp/sonara-src/musicstream-project
+          test -d "$SRC/app/src"
+          zip_version="$(grep -oP 'versionName\s*=\s*"\K[^"]+' "$SRC/app/build.gradle.kts" | head -1)"
+          echo "Zip versionName: $zip_version (expected $EXPECTED_VERSION)"
+          if [ "$zip_version" != "$EXPECTED_VERSION" ]; then
+            echo "ERROR: MusicStream.zip is v$zip_version, expected v$EXPECTED_VERSION. Upload the matching zip."
+            exit 1
           fi
+          find . -mindepth 1 -maxdepth 1 \
+            ! -name '.git' ! -name '.github' ! -name 'MusicStream.zip' \
+            -exec rm -rf {} +
+          cp -a "$SRC"/. ./
+          stale="$(comm -23 \
+            <(find . -type f ! -path './.git/*' ! -path './.github/*' ! -name 'MusicStream.zip' | sed 's|^\./||' | sort) \
+            <(cd "$SRC" && find . -type f | sed 's|^\./||' | sort))"
+          if [ -n "$stale" ]; then
+            echo "Stale files survived clean:"; echo "$stale"; exit 1
+          fi
+          for bad in app/src/main/java/com/sonara/app \
+                     app/src/test/java/com/sonara/app \
+                     app/src/androidTest/java/com/sonara/app \
+                     app/src/main/java/com/musicstream \
+                     app/src/test/java/com/musicstream; do
+            if [ -e "$bad" ]; then
+              echo "ERROR: stale package path present: $bad"; exit 1
+            fi
+          done
+          echo "Clean tree verified: only zip contents remain."
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '8.11.1' }
       - name: Ensure Gradle wrapper
@@ -54,8 +69,6 @@ jobs:
         run: ./gradlew testDebugUnitTest --stacktrace
       - name: Build debug APK
         run: ./gradlew assembleDebug --stacktrace
-      # Register-window guard (VerifyError prevention):
-      # report only for now, never block the APK upload.
       - name: Dex register check (non-blocking)
         continue-on-error: true
         run: >-
