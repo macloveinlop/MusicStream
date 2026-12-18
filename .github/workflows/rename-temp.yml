@@ -1,4 +1,4 @@
-name: Temp rename v105 files
+name: Temp rename v105 zip
 on:
   workflow_dispatch:
 permissions:
@@ -8,19 +8,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Rename zip and workflow, remove this workflow
+      - name: Rename zip and remove this workflow
         run: |
-          ls -l Sonara-v4.8.105-upload.zip build-apk-v105.yml
+          ls -l Sonara-v4.8.105-upload.zip
           stat -c%s Sonara-v4.8.105-upload.zip
-          stat -c%s build-apk-v105.yml
-          grep -n EXPECTED_VERSION build-apk-v105.yml || true
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git mv Sonara-v4.8.105-upload.zip MusicStream.zip
-          git mv build-apk-v105.yml .github/workflows/build-apk.yml
           git rm .github/workflows/rename-temp.yml
-          git commit -m "Rename Sonara v4.8.105 zip and workflow"
+          git commit -m "Rename Sonara v4.8.105 zip to MusicStream.zip"
           git push
-          ls -l MusicStream.zip .github/workflows/build-apk.yml
+          ls -l MusicStream.zip
           stat -c%s MusicStream.zip
-          grep -n EXPECTED_VERSION .github/workflows/build-apk.yml || true
